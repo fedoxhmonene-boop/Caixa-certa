@@ -42,16 +42,22 @@ progress{width:100%;height:14px;accent-color:var(--sun)}
 <div id="msg" role="status"></div>
 <div id="view"></div>
 </main>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script>
 const K='caixacerta';
-let D={nome:'',meta:0,prod:[],mov:[]};
-try{D=JSON.parse(localStorage.getItem(K))||D}catch(e){}
+firebase.initializeApp({apiKey:"AIzaSyC7ijZHTRV7AYkOsJsTELi7S698NI7h41s",authDomain:"caixa-certa-26479.firebaseapp.com",projectId:"caixa-certa-26479",storageBucket:"caixa-certa-26479.firebasestorage.app",messagingSenderId:"83556174643",appId:"1:83556174643:web:059b918f0a5f0cb058cc46"});
+const auth=firebase.auth(),db=firebase.firestore();
+db.enablePersistence().catch(()=>{});
+const vazio=()=>({nome:'',meta:0,prod:[],mov:[]});
+let D=vazio(),ref=null,parar=null,ultimo='';
 let tab='Resumo',msg='',arm=null;
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mt=n=>n.toLocaleString('pt-PT',{minimumFractionDigits:2,maximumFractionDigits:2})+' MT';
 const hoje=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
-const save=()=>{try{localStorage.setItem(K,JSON.stringify(D))}catch(e){msg='Atenção: não foi possível guardar neste aparelho.'}};
+const save=()=>{if(!ref||!dentro)return;ultimo=JSON.stringify(D);ref.set({dados:ultimo}).catch(()=>{$('#msg').textContent='Atenção: não foi possível guardar online.'})};
 const sum=(a,f)=>a.reduce((t,x)=>t+f(x),0);
 const inp=(n,l,t='number',x='required')=>`<label>${l}<input name="${n}" type="${t}" ${t=='number'?'min="0" step="any"':''} ${x}></label>`;
 const form=(id,c,b)=>`<form data-f="${id}">${c}<button class="go">${b}</button></form>`;
@@ -94,11 +100,32 @@ function graficos(){
  pizza('Os 5 produtos que mais saem este mês',ord(top).slice(0,5),n=>n+' un.')+
  pizza('Como os clientes pagam este mês',ord(pg),mt);
 }
-let dentro=false;
-const hash=async s=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+let dentro=false,espera=true;
 function entrada(){
- return `<h2>${D.conta?'Entrar':'Criar conta'}</h2>`+form('login',inp('tel','Número de telefone','tel')+inp('senha','Senha (não uses o PIN do M-Pesa)','password','required minlength="6"'),D.conta?'Entrar':'Criar conta')+'<p><b>Plano: 100 MT por mês.</b> Versão de teste: ainda não há cobrança.</p>'+(D.conta?'<p>Esqueceste a senha? '+btn('reset',0,'Apagar tudo e recomeçar')+'</p>':'');
+ if(espera)return '<p>A carregar… Na primeira entrada precisas de internet.</p>';
+ return '<h2>Entrar ou criar conta</h2><form data-f="login">'+inp('tel','Número de telefone','tel')+inp('senha','Senha (não uses o PIN do M-Pesa)','password','required minlength="6"')+'<button class="go" value="entrar">Entrar</button><button value="criar">Criar conta</button></form><p><b>Plano: 100 MT por mês.</b> Versão de teste: ainda não há cobrança.</p>';
 }
+function local(){
+ try{const x=JSON.parse(localStorage.getItem(K));if(x&&(x.prod.length||x.mov.length||(x.forn||[]).length)){delete x.conta;return x}}catch(e){}
+}
+auth.onAuthStateChanged(u=>{
+ if(parar)parar();
+ parar=null;ref=null;D=vazio();ultimo='';dentro=false;tab='Resumo';
+ espera=!!u;draw();
+ if(!u)return;
+ ref=db.collection('negocios').doc(u.uid);
+ parar=ref.onSnapshot({includeMetadataChanges:true},snap=>{
+  if(!snap.exists){
+   if(snap.metadata.fromCache||dentro)return;
+   const antigo=local();D=antigo||vazio();dentro=true;espera=false;ultimo=JSON.stringify(D);
+   ref.set({dados:ultimo}).then(()=>{if(antigo)localStorage.removeItem(K)}).catch(()=>{$('#msg').textContent='Não foi possível guardar online.'});
+   return draw();
+  }
+  const t=snap.data().dados;
+  if(dentro&&t==ultimo)return;
+  ultimo=t;D=JSON.parse(t);dentro=true;espera=false;draw();
+ },()=>{$('#msg').textContent='Sem acesso aos dados. Confirma as regras no Firebase.'});
+});
 const views={
  Fornecedores(){return form('forn',inp('n','Nome do fornecedor','text')+inp('tel','Número M-Pesa, e-Mola ou mKesh','tel'),'Guardar fornecedor')+'<h2>Fornecedores</h2><p class="mut">Copia o número e faz o pagamento no menu do M-Pesa, e-Mola ou mKesh. O PIN escreve-se só lá.</p>'+((D.forn||[]).map((x,i)=>row(esc(x.n),esc(x.tel),`<button data-copiar="${i}">Copiar número</button> <a href="tel:*150%23">M-Pesa</a>`)).join('')||'<p class="mut">Ainda não há fornecedores.</p>')},
  'Gráficos':graficos,
@@ -119,11 +146,11 @@ const views={
  Stock(){return form('prod',inp('n','Nome do produto','text')+inp('custo','Preço de compra (MT)')+inp('preco','Preço de venda (MT)')+inp('q','Quantidade que já tens')+inp('min','Avisar quando restarem'),'Guardar produto')+'<p class="mut">Para mudar preços, grava de novo com o mesmo nome.</p><h2>Produtos</h2>'+D.prod.map(p=>row(esc(p.n),`Venda ${mt(p.preco)}, custo ${mt(p.custo)}`,p.q+' un.')).join('')},
  Despesas(){return form('despesa',inp('n','Despesa (renda, energia, transporte…)','text')+inp('v','Valor (MT)')+pag(),'Registar despesa')+'<h2>Despesas</h2>'+lista(['despesa'])},
  'Dívidas'(){return '<h2>Fiado por receber</h2>'+(D.mov.map((m,i)=>m.fiado&&!m.pago?row(esc(m.c),`${esc(m.n)}, ${m.d}`,mt(m.v)+' '+btn('pago',i,'Recebido')):'').join('')||'<p class="mut">Ninguém te deve.</p>')+'<h2>O que tenho de pagar</h2>'+form('divida',inp('n','A quem','text')+inp('v','Valor (MT)')+inp('venc','Pagar até','date'),'Guardar dívida')+lista(['divida'])},
- 'Definições'(){return form('def',inp('nome','Nome do negócio','text',`value="${esc(D.nome)}"`)+inp('meta','Meta de vendas do mês (MT)','number',`value="${D.meta||''}"`),'Guardar')+'<p class="mut">Os dados ficam guardados só neste navegador.</p>'}
+ 'Definições'(){return form('def',inp('nome','Nome do negócio','text',`value="${esc(D.nome)}"`)+inp('meta','Meta de vendas do mês (MT)','number',`value="${D.meta||''}"`),'Guardar')+'<p class="mut">Os dados ficam guardados online, na tua conta.</p>'+btn('sair',0,'Sair da conta')}
 };
 function draw(){
  $('#nome').textContent=D.nome||'Caixa Certa';
- $('#nav').innerHTML=[['Resumo','🏠'],['Vendas','🛒'],['Compras','📦'],['Stock','🏬'],['Despesas','💸'],['Dívidas','📒'],['Fornecedores','🚚'],['Gráficos','📊'],['Definições','⚙️']].map(([t,i])=>`<button aria-current="${t==tab}" data-tab="${t}"><span aria-hidden="true">${i}</span>${t}</button>`).join('');
+ $('#nav').innerHTML=[['Resumo','🏠'],['Vendas','🛒'],['Compras','🛍️'],['Stock','📦'],['Despesas','💸'],['Dívidas','📒'],['Fornecedores','🚚'],['Gráficos','📊'],['Definições','⚙️']].map(([t,i])=>`<button aria-current="${t==tab}" data-tab="${t}"><span aria-hidden="true">${i}</span>${t}</button>`).join('');
  $('#nav').hidden=!dentro;
  $('#view').innerHTML=dentro?views[tab]():entrada();
  $('#msg').textContent=msg;msg='';
@@ -132,9 +159,12 @@ document.addEventListener('submit',e=>{
  e.preventDefault();
  const t=e.target.dataset.f,f=Object.fromEntries(new FormData(e.target)),q=+f.q,p=D.prod[f.p];
  if(t=='login'){
-  hash(f.tel+':'+f.senha).then(h=>{
-   if(!D.conta){D.conta=h;save();dentro=true}else if(D.conta==h)dentro=true;else msg='Número ou senha errados.';
-   draw();
+  const n=f.tel.replace(/\D/g,'').replace(/^258(?=\d{9}$)/,'');
+  if(n.length!=9){$('#msg').textContent='Escreve um número com 9 dígitos.';return}
+  const email=n+'@caixacerta.app',criar=e.submitter&&e.submitter.value=='criar';
+  $('#msg').textContent='Aguarda…';
+  auth[criar?'createUserWithEmailAndPassword':'signInWithEmailAndPassword'](email,f.senha).catch(x=>{
+   $('#msg').textContent=x.code=='auth/email-already-in-use'?'Este número já tem conta. Toca em Entrar.':x.code=='auth/network-request-failed'?'Sem internet. Tenta de novo.':criar?'Não foi possível criar a conta.':'Número ou senha errados.';
   });return;
  }
  if(t=='forn'){(D.forn||=[]).push({n:f.n,tel:f.tel});msg='Guardado.';save();return draw()}
@@ -162,10 +192,7 @@ document.addEventListener('click',e=>{
   navigator.clipboard?navigator.clipboard.writeText(n).then(()=>{$('#msg').textContent='Número copiado: '+n},falhou):falhou();return;
  }
  const a=b.dataset.a;if(!a)return;
- if(a=='reset'){
-  if(arm!='reset0'){arm='reset0';return draw()}
-  arm=null;D={nome:'',meta:0,prod:[],mov:[]};save();return draw();
- }
+ if(a=='sair')return auth.signOut();
  const i=+b.dataset.i,m=D.mov[i];
  if(arm!=a+i){arm=a+i;return draw()}
  arm=null;
